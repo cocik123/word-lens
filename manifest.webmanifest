@@ -1,6 +1,6 @@
 {
-  "name": "단어 돋보기",
-  "short_name": "단어 돋보기",
+  "name": "Loupe",
+  "short_name": "Loupe",
   "description": "책을 읽다 모르는 단어를 사진·음성·입력으로 찾아 쪼개서 풀이해 주는 사전",
   "start_url": "./",
   "scope": "./",

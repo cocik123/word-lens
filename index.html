@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>단어 돋보기</title>
+<title>Loupe</title>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#1c6a50">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="단어 돋보기">
+<meta name="apple-mobile-web-app-title" content="Loupe">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=Noto+Serif+KR:wght@600;900&display=swap">
@@ -116,7 +116,7 @@ details.set summary{font-weight:700;cursor:pointer}
 <body>
 <div class="wrap">
   <header>
-    <h1>단어 돋보기</h1>
+    <h1>Loupe</h1>
     <span class="status" id="modelNote"></span>
   </header>
 
@@ -627,7 +627,7 @@ function exportAnki(){
     return clean(w.shown || w.word) + "\t" + clean(back);
   });
   const blob = new Blob([rows.join("\n")], {type: "text/tab-separated-values"});
-  const a = h("a", {href: URL.createObjectURL(blob), download: "단어돋보기-anki.tsv"});
+  const a = h("a", {href: URL.createObjectURL(blob), download: "loupe-anki.tsv"});
   document.body.append(a); a.click(); a.remove();
 }
 
