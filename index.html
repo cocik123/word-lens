@@ -646,7 +646,26 @@ if (!words.length) renderCard(EXAMPLE);
 renderHist();
 
 for (const id of ["cam", "pick"]) $(id).addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; scan(f); });
-$("form").addEventListener("submit", e => { e.preventDefault(); const v = $("q").value; $("q").blur(); lookup(v, ""); });
+/* 한글 키보드는 마지막 단어를 '조합 중'으로 붙잡고 있다가 입력칸을 떠날 때 확정한다. 일부 폰 키보드는 이때
+   이미 들어간 단어를 한 번 더 넣는다(선구자 → 선구자선구자). 그래서 손으로 친 마지막 값(typed)을 기억해 두고,
+   칸을 떠나는 동안 마지막 단어가 통째로 한 번 더 붙었을 때만 되돌린다. 직접 친 '반짝반짝'은 건드리지 않는다. */
+let typed = "", leaving = false;
+function undouble(){
+  const q = $("q"), last = typed.trim().split(/\s+/).pop();
+  if (leaving && last && q.value.trim() === typed.trim() + last) q.value = typed;
+  return q.value;
+}
+$("q").addEventListener("input", () => { if (leaving) undouble(); else typed = $("q").value; });
+$("q").addEventListener("focus", () => { leaving = false; typed = $("q").value; });
+$("q").addEventListener("blur", () => { leaving = true; setTimeout(undouble, 0); });
+$("q").addEventListener("keydown", e => { leaving = e.key === "Enter"; });
+document.addEventListener("pointerdown", e => { leaving = e.target !== $("q"); }, true);
+$("form").addEventListener("submit", e => {
+  e.preventDefault(); leaving = true;
+  const v = undouble();
+  setTimeout(() => $("q").blur(), 0);      // 조합이 끝난 뒤에 키보드를 내린다
+  lookup(v, "");
+});
 $("exportBtn").addEventListener("click", exportAnki);
 
 $("key").value = getKey();
