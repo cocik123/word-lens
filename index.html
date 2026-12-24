@@ -100,7 +100,15 @@ img.gw{height:1.15em;width:1.15em;vertical-align:-.2em}
 
 .hist{display:flex;flex-direction:column;gap:10px}
 .hist ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
-.hist li button{width:100%;background:none;border:0;border-top:1px solid var(--line);padding:10px 2px;text-align:left;display:flex;gap:12px;align-items:baseline}
+.hist li{position:relative;overflow:hidden;border-top:1px solid var(--line)}
+.hist li .open{position:relative;width:100%;background:var(--bg);border:0;padding:10px 2px;text-align:left;display:flex;gap:12px;align-items:baseline;
+  touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.hist li .open:focus-visible{outline-offset:-3px}
+.hist li .del{position:absolute;top:0;right:0;bottom:0;width:84px;border:0;background:var(--warn);color:var(--surface);font-weight:700;visibility:hidden;
+  transform:translateX(100%);transition:transform .18s ease-out}
+.hist li.drag .del{transition:none}
+.hist li.moved .del{visibility:visible}
+@media (prefers-reduced-motion: reduce){.hist li .del{transition:none}}
 .hist li b{font-family:var(--serif);flex:none;max-width:45%;overflow-wrap:anywhere}
 .hist li span{color:var(--muted);font-size:.9rem;min-width:0;overflow-wrap:anywhere}
 
@@ -611,7 +619,7 @@ function save(rec){
 }
 function removeWord(rec){
   words = words.filter(w => w.id !== rec.id); persist(); renderHist();
-  if (shown === rec) { shown = null; $("cardSlot").replaceChildren(); }
+  if (shown && shown.id === rec.id) { C.d?.abort(); C.p?.abort(); shown = null; $("cardSlot").replaceChildren(); }
 }
 function openSaved(w){
   C.d?.abort(); C.p?.abort();
@@ -619,11 +627,57 @@ function openSaved(w){
   renderCard(shown);
   $("cardSlot").scrollIntoView({behavior: "smooth", block: "start"});
 }
+/* 단어장 한 줄. 왼쪽으로 밀면 빨간 '빼기'가 오른쪽에서 따라 들어오고, 그것을 눌러야 실제로 빠진다.
+   무엇을 빼는지 보이도록 단어는 제자리에 둔다.
+   세로로 움직이면 목록 스크롤로 보고 손대지 않는다(touch-action: pan-y가 세로 움직임을 브라우저에 맡긴다). */
+const DEL_W = 84;
+let swiped = null;                               // 지금 밀려 열려 있는 줄의 닫기 함수
+function histItem(w){
+  let x0 = 0, y0 = 0, base = 0, x = 0, id = null, drag = false, moved = false;
+  const front = h("button", {type: "button", class: "open"}, h("b", null, w.shown || w.word), h("span", null, w.gloss || ""));
+  const del = h("button", {type: "button", class: "del", "aria-label": (w.shown || w.word) + " 단어장에서 빼기", onclick: () => removeWord(w)}, "✕ 빼기");
+  const li = h("li", null, front, del);
+  const put = v => { x = v; del.style.transform = v ? "translateX(" + (DEL_W + v) + "px)" : ""; if (v) li.classList.add("moved"); };
+  const close = () => { put(0); if (swiped === close) swiped = null; if (!del.getAnimations?.().length) li.classList.remove("moved"); };
+  del.addEventListener("transitionend", () => { if (!x) li.classList.remove("moved"); });
+  front.addEventListener("pointerdown", e => {
+    if (e.button || id !== null) return;
+    if (swiped && swiped !== close) swiped();
+    id = e.pointerId; x0 = e.clientX; y0 = e.clientY; base = x; drag = moved = false;
+  });
+  front.addEventListener("pointermove", e => {
+    if (e.pointerId !== id) return;
+    const dx = e.clientX - x0, dy = e.clientY - y0;
+    if (!drag) {
+      if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy)) return;
+      drag = moved = true; li.classList.add("drag");
+      try { front.setPointerCapture(id); } catch (_) {}
+    }
+    put(Math.max(-DEL_W, Math.min(0, base + dx)));
+  });
+  const end = e => {
+    if (e.pointerId !== id) return;
+    id = null; li.classList.remove("drag");
+    if (!drag) return;
+    drag = false;
+    if (e.type === "pointerup" && x < -DEL_W / 2) { put(-DEL_W); swiped = close; } else close();
+  };
+  front.addEventListener("pointerup", end);
+  front.addEventListener("pointercancel", end);
+  front.addEventListener("click", () => {
+    if (moved) { moved = false; return; }        // 민 직후의 손 떼기는 '누르기'가 아니다
+    if (x) return close();                       // 열린 줄을 누르면 닫기만 한다
+    openSaved(w);
+  });
+  front.addEventListener("keydown", () => { moved = false; });
+  return li;
+}
+document.addEventListener("pointerdown", e => { if (swiped && !e.target.closest?.("#histList li.moved")) swiped(); }, true);
 function renderHist(){
-  $("histList").replaceChildren(...words.map(w => h("li", null,
-    h("button", {type: "button", onclick: () => openSaved(w)}, h("b", null, w.shown || w.word), h("span", null, w.gloss || "")))));
+  swiped = null;
+  $("histList").replaceChildren(...words.map(histItem));
   $("histCount").textContent = words.length ? "· " + words.length + "개" : "";
-  $("histNote").textContent = words.length ? "" : "찾아본 단어가 여기에 쌓입니다. 인터넷이 없어도 다시 볼 수 있습니다.";
+  $("histNote").textContent = words.length ? "단어를 왼쪽으로 밀면 뺄 수 있습니다." : "찾아본 단어가 여기에 쌓입니다. 인터넷이 없어도 다시 볼 수 있습니다.";
   const fresh = words.filter(w => !w.sent).length;
   $("ankiRow").hidden = $("backupBtn").hidden = !words.length;
   $("exportBtn").textContent = fresh ? "Anki로 보내기 · 새 단어 " + fresh + "개" : "Anki로 모두 보냈습니다";
