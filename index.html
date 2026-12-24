@@ -157,6 +157,12 @@ details.set summary{font-weight:700;cursor:pointer}
     <p class="status" id="ankiNote" role="status"></p>
     <p class="status" id="histNote"></p>
     <ul id="histList"></ul>
+    <div class="row">
+      <button type="button" class="btn small" id="backupBtn" hidden>단어장 백업</button>
+      <button type="button" class="btn small" id="restoreBtn">백업에서 복원</button>
+      <input type="file" id="restoreFile" hidden>
+    </div>
+    <p class="status" id="backupNote" role="status"></p>
   </section>
 
   <details class="set" id="setBox">
@@ -619,10 +625,64 @@ function renderHist(){
   $("histCount").textContent = words.length ? "· " + words.length + "개" : "";
   $("histNote").textContent = words.length ? "" : "찾아본 단어가 여기에 쌓입니다. 인터넷이 없어도 다시 볼 수 있습니다.";
   const fresh = words.filter(w => !w.sent).length;
-  $("ankiRow").hidden = !words.length;
+  $("ankiRow").hidden = $("backupBtn").hidden = !words.length;
   $("exportBtn").textContent = fresh ? "Anki로 보내기 · 새 단어 " + fresh + "개" : "Anki로 모두 보냈습니다";
   $("exportBtn").disabled = !fresh;
   $("exportAll").hidden = fresh === words.length;
+}
+/* 만든 파일을 사용자에게 건넨다. 아이폰은 공유 창(파일에 저장, Anki 등), 그 밖에는 내려받기. */
+async function giveFile(file){
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (ios && navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file]}); return "shared"; }
+  const url = URL.createObjectURL(file), a = h("a", {href: url, download: file.name});
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return "saved";
+}
+function stamp(){
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  return p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes());
+}
+/* 백업: 단어장을 그대로 담은 JSON 파일. API 키는 비밀번호와 같아서 넣지 않는다.
+   복원: 지금 단어장을 덮어쓰지 않고 합친다. 같은 단어는 더 나중에 찾은 쪽을 남기고, Anki로 보낸 표시도 이어받는다. */
+function backupNote(t, err){ $("backupNote").textContent = t; $("backupNote").classList.toggle("err", !!err); }
+async function backup(){
+  const d = new Date(), name = `Loupe-backup-${d.getFullYear()}${stamp()}.json`, n = words.length;
+  try {
+    const how = await giveFile(new File([JSON.stringify({app: "loupe", v: 1, words})], name, {type: "application/json"}));
+    backupNote(how === "shared" ? n + "개를 담은 백업 파일을 만들었습니다." : `${n}개를 담아 ${name} 으로 내려받았습니다.`);
+  } catch (e) {
+    if (e && e.name === "AbortError") return backupNote("백업을 취소했습니다.");
+    backupNote("백업 파일을 만들지 못했습니다. 다시 눌러 주세요.", true);
+  }
+}
+async function restore(file){
+  if (!file) return;
+  let got;
+  try { const j = JSON.parse(await file.text()); if (j.app !== "loupe" || !Array.isArray(j.words)) throw 0; got = j.words; }
+  catch (_) { return backupNote("Loupe 백업 파일이 아닙니다. 이름이 Loupe-backup으로 시작하는 파일을 골라 주세요.", true); }
+  const str = v => typeof v === "string" ? v : "", web = u => /^https:\/\//.test(str(u));
+  const map = new Map(words.map(w => [w.id, w])), before = map.size;
+  let updated = 0;
+  for (const g of got) {
+    if (!g || !str(g.word).trim() || !Array.isArray(g.lines)) continue;
+    const w = {id: idFor(g.word), word: g.word, shown: str(g.shown) || g.word, gloss: str(g.gloss), ctx: str(g.ctx),
+      lines: g.lines.filter(l => l && typeof l === "object"), svg: str(g.svg),
+      photos: (Array.isArray(g.photos) ? g.photos : []).filter(p => p && web(p.src) && web(p.url)), ts: Number(g.ts) || 0};
+    const old = map.get(w.id), sent = !!(g.sent || (old && old.sent));
+    if (old && (old.ts || 0) >= w.ts) { if (sent) old.sent = true; continue; }
+    if (sent) w.sent = true;
+    if (old) updated++;
+    map.set(w.id, w);
+  }
+  const all = [...map.values()].sort((a, b) => (b.ts || 0) - (a.ts || 0)), prev = words;
+  words = all.slice(0, 500); persist(); renderHist();
+  if (JSON.stringify(ls.get("dd.words", null)) !== JSON.stringify(words)) {
+    words = prev; persist(); renderHist();
+    return backupNote("폰의 저장 공간이 모자라 복원하지 못했습니다. 단어장은 그대로입니다.", true);
+  }
+  const added = map.size - before;
+  backupNote((added || updated ? `${added}개를 새로 넣고 ${updated}개를 새 내용으로 바꿨습니다.` : "이미 모두 들어 있는 단어입니다.")
+    + (all.length > 500 ? " 500개까지만 담을 수 있어 오래된 " + (all.length - 500) + "개는 빠졌습니다." : ""));
 }
 /* Anki 덱 파일(.apkg)로 내보낸다. 만드는 일은 anki.js가 하고, 필요한 부품은 처음 누를 때만 내려받는다.
    아직 안 보낸 단어만 보내므로, Anki에서 지운 카드가 다음에 보낼 때 되살아나지 않는다. */
@@ -642,18 +702,10 @@ async function exportAnki(everything){
   note("덱 파일을 만드는 중…");
   try {
     const SQL = await loadAnki();
-    const d = new Date(), p = n => String(n).padStart(2, "0");
-    const name = `Loupe-${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.apkg`;
+    const name = `Loupe-${stamp()}.apkg`;
     const file = new File([await makeApkg(list, toHTML, SQL, JSZip)], name, {type: "application/octet-stream"});
-    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    if (ios && navigator.canShare && navigator.canShare({files: [file]})) {
-      await navigator.share({files: [file]});
-      note("공유 창에서 Anki를 고르면 Loupe 덱에 들어갑니다.");
-    } else {
-      const url = URL.createObjectURL(file), a = h("a", {href: url, download: name});
-      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
-      note(name + " 을 내려받았습니다. 그 파일을 열어 Anki를 고르면 Loupe 덱에 들어갑니다.");
-    }
+    note(await giveFile(file) === "shared" ? "공유 창에서 Anki를 고르면 Loupe 덱에 들어갑니다."
+      : name + " 을 내려받았습니다. 그 파일을 열어 Anki를 고르면 Loupe 덱에 들어갑니다.");
     const ids = new Set(list.map(w => w.id));
     for (const w of words) if (ids.has(w.id)) w.sent = true;
     persist(); renderHist();
@@ -700,6 +752,9 @@ $("form").addEventListener("submit", e => {
   lookup(v, "");
 });
 $("exportBtn").addEventListener("click", () => exportAnki(false));
+$("backupBtn").addEventListener("click", backup);
+$("restoreBtn").addEventListener("click", () => $("restoreFile").click());
+$("restoreFile").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; restore(f); });
 $("exportAll").addEventListener("click", () => exportAnki(true));
 
 $("key").value = getKey();
