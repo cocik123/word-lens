@@ -112,11 +112,16 @@ img.gw{height:1.15em;width:1.15em;vertical-align:-.2em}
 .hist li b{font-family:var(--serif);flex:none;max-width:45%;overflow-wrap:anywhere}
 .hist li span{color:var(--muted);font-size:.9rem;min-width:0;overflow-wrap:anywhere}
 
+.hist .status:empty{display:none}
+.toast{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:608px;margin:0 auto;z-index:5;
+  display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 10px 10px 16px;border-radius:12px;background:var(--fg);color:var(--bg)}
+.toast span{min-width:0;overflow-wrap:anywhere}
+.toast button{flex:none;border:0;border-radius:8px;padding:8px 14px;font-weight:700;background:var(--bg);color:var(--fg)}
 details.set{border:1px solid var(--line);border-radius:16px;background:var(--surface);padding:14px 18px}
 details.set summary{font-weight:700;cursor:pointer}
 .set .body{display:flex;flex-direction:column;gap:12px;padding-top:12px}
 .set label{display:flex;flex-direction:column;gap:4px;font-size:.9rem;color:var(--muted)}
-.set ol{margin:0;padding-left:1.2em;font-size:.95rem}
+.set ol,.set ul{margin:0;padding-left:1.2em;font-size:.95rem}
 .set .keyrow{display:flex;gap:8px}
 .set .keyrow input{flex:1}
 </style>
@@ -168,10 +173,25 @@ details.set summary{font-weight:700;cursor:pointer}
     <div class="row">
       <button type="button" class="btn small" id="backupBtn" hidden>단어장 백업</button>
       <button type="button" class="btn small" id="restoreBtn">백업에서 복원</button>
+      <button type="button" class="btn small" id="undoBtn" hidden></button>
       <input type="file" id="restoreFile" hidden>
     </div>
     <p class="status" id="backupNote" role="status"></p>
   </section>
+
+  <details class="set" id="helpBox">
+    <summary>도움말</summary>
+    <div class="body">
+      <ul>
+        <li><b>찾기</b> 책 페이지를 찍으면 어려운 단어를 골라 줍니다. 한 단어만 찾을 때는 쓰거나 말하세요.</li>
+        <li><b>읽는 책</b> 책의 언어를 골라 두면 말하기와 풀이가 그 언어에 맞춰집니다.</li>
+        <li><b>단어 빼기</b> 단어장에서 단어를 왼쪽으로 밀고 빨간 "빼기"를 누릅니다.</li>
+        <li><b>되돌리기</b> 뺀 직후 아래에 뜨는 "되돌리기"나 단어장 밑의 "되돌리기" 버튼을 누릅니다. 최근에 뺀 20개까지, 나중에 뺀 것부터 돌아옵니다.</li>
+        <li><b>Anki로 보내기</b> 받은 파일을 Anki로 열면 Loupe 덱에 들어갑니다. 이미 보낸 단어는 다시 보내지 않습니다.</li>
+        <li><b>백업과 복원</b> 단어장은 이 기기에만 있습니다. 백업 파일을 만들어 두면 다른 기기에서 복원할 수 있습니다. 복원은 지금 단어장에 합쳐집니다.</li>
+      </ul>
+    </div>
+  </details>
 
   <details class="set" id="setBox">
     <summary>설정 · API 키</summary>
@@ -189,6 +209,7 @@ details.set summary{font-weight:700;cursor:pointer}
     </div>
   </details>
 </div>
+<div class="toast" id="toast" role="status" hidden><span></span><button type="button">되돌리기</button></div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -608,6 +629,8 @@ function renderCard(rec, st){
 /* ---------- 단어장 (이 기기에 저장) ---------- */
 function persist(){
   if (ls.set("dd.words", words)) return;
+  trash = []; ls.set("dd.trash", trash);         // 자리가 모자라면 뺀 단어부터 비운다
+  if (ls.set("dd.words", words)) return;
   for (let i = words.length - 1; i >= 0 && !ls.set("dd.words", words); i--) words[i].svg = "";   // 자리가 모자라면 오래된 그림부터 비운다
 }
 function save(rec){
@@ -615,10 +638,33 @@ function save(rec){
   const b = {id: rec.id, word: rec.word, shown: head.word || rec.word, gloss: head.gloss || "", ctx: rec.ctx || "",
     lines: rec.lines, svg: rec.svg || "", photos: rec.photos || [], ts: rec.ts};
   words = [b, ...words.filter(w => w.id !== rec.id)].slice(0, 500);
+  setTrash(trash.filter(t => t.w.id !== rec.id));        // 다시 찾은 단어는 되돌릴 필요가 없다
   persist(); renderHist();
 }
+/* 뺀 단어는 바로 버리지 않고, 있던 자리와 함께 최근 20개를 보관해 두었다가 되돌린다. 앱을 껐다 켜도 남는다. */
+let trash = ls.get("dd.trash", []), toastTimer = 0;
+function setTrash(t){ trash = t; if (!ls.set("dd.trash", trash)) { trash = trash.slice(0, 1); ls.set("dd.trash", trash); } }
+function toast(word){
+  clearTimeout(toastTimer);
+  $("toast").hidden = !word;
+  if (!word) return;
+  $("toast").firstElementChild.textContent = "뺐습니다: " + word;
+  toastTimer = setTimeout(() => toast(""), 6000);
+}
+function undoRemove(){
+  const t = trash[0]; toast("");
+  if (!t) return;
+  setTrash(trash.slice(1));
+  if (!words.some(w => w.id === t.w.id)) { words.splice(Math.min(t.i, words.length), 0, t.w); words = words.slice(0, 500); persist(); }
+  renderHist();
+}
 function removeWord(rec){
-  words = words.filter(w => w.id !== rec.id); persist(); renderHist();
+  const i = words.findIndex(w => w.id === rec.id);
+  if (i < 0) return;
+  const gone = words[i];
+  words = words.filter(w => w.id !== rec.id); persist();
+  setTrash([{i, w: gone}, ...trash.filter(t => t.w.id !== rec.id)].slice(0, 20));
+  renderHist(); toast(gone.shown || gone.word);
   if (shown && shown.id === rec.id) { C.d?.abort(); C.p?.abort(); shown = null; $("cardSlot").replaceChildren(); }
 }
 function openSaved(w){
@@ -677,7 +723,10 @@ function renderHist(){
   swiped = null;
   $("histList").replaceChildren(...words.map(histItem));
   $("histCount").textContent = words.length ? "· " + words.length + "개" : "";
-  $("histNote").textContent = words.length ? "단어를 왼쪽으로 밀면 뺄 수 있습니다." : "찾아본 단어가 여기에 쌓입니다. 인터넷이 없어도 다시 볼 수 있습니다.";
+  $("histNote").textContent = words.length ? "" : "찾아본 단어가 여기에 쌓입니다. 인터넷이 없어도 다시 볼 수 있습니다.";
+  const back = trash[0] && trash[0].w;
+  $("undoBtn").hidden = !back;
+  $("undoBtn").textContent = back ? "되돌리기 · " + (back.shown || back.word) : "";
   const fresh = words.filter(w => !w.sent).length;
   $("ankiRow").hidden = $("backupBtn").hidden = !words.length;
   $("exportBtn").textContent = fresh ? "Anki로 보내기 · 새 단어 " + fresh + "개" : "Anki로 모두 보냈습니다";
@@ -728,6 +777,7 @@ async function restore(file){
     if (old) updated++;
     map.set(w.id, w);
   }
+  setTrash(trash.filter(t => !map.has(t.w.id)));
   const all = [...map.values()].sort((a, b) => (b.ts || 0) - (a.ts || 0)), prev = words;
   words = all.slice(0, 500); persist(); renderHist();
   if (JSON.stringify(ls.get("dd.words", null)) !== JSON.stringify(words)) {
@@ -807,6 +857,8 @@ $("form").addEventListener("submit", e => {
 });
 $("exportBtn").addEventListener("click", () => exportAnki(false));
 $("backupBtn").addEventListener("click", backup);
+$("undoBtn").addEventListener("click", undoRemove);
+$("toast").lastElementChild.addEventListener("click", undoRemove);
 $("restoreBtn").addEventListener("click", () => $("restoreFile").click());
 $("restoreFile").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; restore(f); });
 $("exportAll").addEventListener("click", () => exportAnki(true));
