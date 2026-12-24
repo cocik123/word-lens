@@ -149,8 +149,12 @@ details.set summary{font-weight:700;cursor:pointer}
   <section class="hist">
     <div class="row" style="justify-content:space-between">
       <h2>단어장 <span id="histCount"></span></h2>
-      <button type="button" class="btn small" id="exportBtn" hidden>Anki용으로 내보내기</button>
     </div>
+    <div class="row" id="ankiRow" hidden>
+      <button type="button" class="btn small" id="exportBtn">Anki로 보내기</button>
+      <button type="button" class="btn small" id="exportAll" hidden>전체 다시 보내기</button>
+    </div>
+    <p class="status" id="ankiNote" role="status"></p>
     <p class="status" id="histNote"></p>
     <ul id="histList"></ul>
   </section>
@@ -220,10 +224,10 @@ const glyphOK = (() => {
     } catch (_) { return ch.codePointAt(0) < 0x20000; }
   };
 })();
-function rareSafe(s){
+function rareSafe(s, always){
   const out = []; let last = 0;
   for (const m of s.matchAll(RARE_G)) {
-    if (glyphOK(m[0])) continue;
+    if (!always && glyphOK(m[0])) continue;
     if (m.index > last) out.push(document.createTextNode(s.slice(last, m.index)));
     const img = document.createElement("img");
     img.className = "gw"; img.alt = m[0]; img.loading = "lazy";
@@ -614,21 +618,50 @@ function renderHist(){
     h("button", {type: "button", onclick: () => openSaved(w)}, h("b", null, w.shown || w.word), h("span", null, w.gloss || "")))));
   $("histCount").textContent = words.length ? "· " + words.length + "개" : "";
   $("histNote").textContent = words.length ? "" : "찾아본 단어가 여기에 쌓입니다. 인터넷이 없어도 다시 볼 수 있습니다.";
-  $("exportBtn").hidden = !words.length;
+  const fresh = words.filter(w => !w.sent).length;
+  $("ankiRow").hidden = !words.length;
+  $("exportBtn").textContent = fresh ? "Anki로 보내기 · 새 단어 " + fresh + "개" : "Anki로 모두 보냈습니다";
+  $("exportBtn").disabled = !fresh;
+  $("exportAll").hidden = fresh === words.length;
 }
-/* Anki는 '탭으로 나눈 텍스트'를 그대로 카드로 가져온다. 앞면=단어, 뒷면=뜻과 쪼갠 풀이. */
-function exportAnki(){
-  const clean = s => String(s || "").replace(/[\t\r\n]+/g, " ");
-  const rows = words.map(w => {
-    const L = w.lines || [], head = L.find(l => l.t === "head") || {};
-    const parts = L.filter(l => l.t === "part").map(p => `${p.piece} ${p.reading}: ${p.sense}`).join("<br>");
-    const origin = (L.find(l => l.t === "origin") || {}).text || "";
-    const back = [head.gloss, head.reading, parts, origin, (L.find(l => l.t === "use") || {}).text, w.ctx ? "문장: " + w.ctx : ""].filter(Boolean).join("<br>");
-    return clean(w.shown || w.word) + "\t" + clean(back);
-  });
-  const blob = new Blob([rows.join("\n")], {type: "text/tab-separated-values"});
-  const a = h("a", {href: URL.createObjectURL(blob), download: "loupe-anki.tsv"});
-  document.body.append(a); a.click(); a.remove();
+/* Anki 덱 파일(.apkg)로 내보낸다. 만드는 일은 anki.js가 하고, 필요한 부품은 처음 누를 때만 내려받는다.
+   아직 안 보낸 단어만 보내므로, Anki에서 지운 카드가 다음에 보낼 때 되살아나지 않는다. */
+let ankiKit = null;
+const loadScript = src => new Promise((ok, no) => document.head.append(h("script", {src, onload: ok, onerror: no})));
+function loadAnki(){
+  return ankiKit = ankiKit || (async () => {
+    await Promise.all(["anki.js", "vendor/sql-wasm.js", "vendor/jszip.min.js"].map(loadScript));
+    return initSqlJs({locateFile: f => "vendor/" + f});
+  })().catch(e => { ankiKit = null; throw e; });
+}
+function toHTML(s){ const d = document.createElement("div"); d.append(...rareSafe(String(s || ""), true)); return d.innerHTML; }
+async function exportAnki(everything){
+  const note = (t, err) => { $("ankiNote").textContent = t; $("ankiNote").classList.toggle("err", !!err); };
+  const list = words.filter(w => everything || !w.sent);
+  if (!list.length) return;
+  note("덱 파일을 만드는 중…");
+  try {
+    const SQL = await loadAnki();
+    const d = new Date(), p = n => String(n).padStart(2, "0");
+    const name = `Loupe-${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.apkg`;
+    const file = new File([await makeApkg(list, toHTML, SQL, JSZip)], name, {type: "application/octet-stream"});
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if (ios && navigator.canShare && navigator.canShare({files: [file]})) {
+      await navigator.share({files: [file]});
+      note("공유 창에서 Anki를 고르면 Loupe 덱에 들어갑니다.");
+    } else {
+      const url = URL.createObjectURL(file), a = h("a", {href: url, download: name});
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+      note(name + " 을 내려받았습니다. 그 파일을 열어 Anki를 고르면 Loupe 덱에 들어갑니다.");
+    }
+    const ids = new Set(list.map(w => w.id));
+    for (const w of words) if (ids.has(w.id)) w.sent = true;
+    persist(); renderHist();
+  } catch (e) {
+    if (e && e.name === "AbortError") return note("보내기를 취소했습니다.");
+    if (e && e.name === "NotAllowedError") return note("파일이 준비되었습니다. 버튼을 한 번 더 눌러 주세요.");
+    note("덱 파일을 만들지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.", true);
+  }
 }
 
 /* ---------- 시작 ---------- */
@@ -666,7 +699,8 @@ $("form").addEventListener("submit", e => {
   setTimeout(() => $("q").blur(), 0);      // 조합이 끝난 뒤에 키보드를 내린다
   lookup(v, "");
 });
-$("exportBtn").addEventListener("click", exportAnki);
+$("exportBtn").addEventListener("click", () => exportAnki(false));
+$("exportAll").addEventListener("click", () => exportAnki(true));
 
 $("key").value = getKey();
 function setLang(v){
